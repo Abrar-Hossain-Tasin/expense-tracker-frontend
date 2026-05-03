@@ -189,7 +189,7 @@ export function AuthPanel({ mode }: AuthPanelProps) {
                 <Input
                   id="password"
                   type="password"
-                  placeholder="password123"
+                  placeholder="password"
                   {...form.register("password")}
                 />
                 <p className="text-sm text-destructive">

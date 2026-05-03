@@ -39,7 +39,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
           <div className="space-y-1">
             <p className="text-xs uppercase tracking-[0.24em] text-muted-foreground">
-              PoshHouse
+              4D
             </p>
             <h1 className="text-xl leading-none text-foreground">House Finance</h1>
           </div>

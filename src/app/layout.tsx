@@ -19,7 +19,7 @@ const fraunces = Fraunces({
 });
 
 export const metadata: Metadata = {
-  title: "PoshHouse",
+  title: "4D",
   description: "Expense management for co-living spaces",
 };
 
