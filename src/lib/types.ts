@@ -1,5 +1,8 @@
 export type Role = "ROLE_ADMIN" | "ROLE_USER";
 export type SplitType = "EQUAL" | "PERCENT" | "FIXED" | "RATIO";
+export type ChangeRequestStatus = "PENDING" | "APPROVED" | "REJECTED";
+export type ChangeRequestAction = "CREATE" | "UPDATE" | "DELETE" | "BULK_UPDATE";
+export type ChangeRequestTarget = "MEAL" | "GROCERY" | "HOUSE_EXPENSE";
 
 export interface User {
   id: number;
@@ -85,4 +88,21 @@ export interface SettlementResponse {
   month: string;
   summary: SettlementSummary;
   userDetails: SettlementUserDetail[];
+}
+
+export interface ChangeRequest {
+  id: number;
+  title: string;
+  targetType: ChangeRequestTarget;
+  actionType: ChangeRequestAction;
+  status: ChangeRequestStatus;
+  monthKey: string;
+  requestedById: number;
+  requestedByName: string;
+  reviewedById: number | null;
+  reviewedByName: string | null;
+  requestedAt: string;
+  reviewedAt: string | null;
+  reviewNote: string | null;
+  details: string[];
 }

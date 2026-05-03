@@ -5,6 +5,7 @@ import { Sheet, SheetContent, SheetTrigger } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/providers/auth-provider";
 import {
+  ClipboardList,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -21,6 +22,7 @@ const navigation = [
   { href: "/groceries", label: "Groceries", icon: ShoppingBasket },
   { href: "/meals", label: "Meals", icon: UtensilsCrossed },
   { href: "/expenses", label: "Expenses", icon: ReceiptText },
+  { href: "/requests", label: "Requests", icon: ClipboardList },
 ];
 
 export function AppShell({ children }: { children: React.ReactNode }) {

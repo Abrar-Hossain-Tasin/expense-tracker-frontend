@@ -9,9 +9,9 @@ import {
 } from "@/lib/auth-storage";
 import type {
   AuthResponse,
+  ChangeRequest,
   Expense,
   GroceryPurchase,
-  MealEntry,
   MealMatrixResponse,
   SettlementResponse,
   User,
@@ -156,7 +156,11 @@ export const groceriesApi = {
     purchaseDate: string;
     description?: string;
   }) => {
-    const { data } = await api.post<GroceryPurchase>("/groceries", payload);
+    const { data } = await api.post<ChangeRequest>("/groceries", payload);
+    return data;
+  },
+  bulkDelete: async (purchaseIds: number[]) => {
+    const { data } = await api.post<ChangeRequest>("/groceries/bulk-delete", { purchaseIds });
     return data;
   },
 };
@@ -167,11 +171,11 @@ export const mealsApi = {
     return data;
   },
   upsert: async (payload: { userId: number; date: string; mealsCount: number }) => {
-    const { data } = await api.put<MealEntry>("/meals", payload);
+    const { data } = await api.put<ChangeRequest>("/meals", payload);
     return data;
   },
   bulk: async (payload: { date: string; mealsCount: number }) => {
-    const { data } = await api.post<MealEntry[]>("/meals/bulk", payload);
+    const { data } = await api.post<ChangeRequest>("/meals/bulk", payload);
     return data;
   },
 };
@@ -190,17 +194,44 @@ export const expensesApi = {
     recurring: boolean;
     splits: Array<{ userId: number; shareValue: number }>;
   }) => {
-    const { data } = await api.post<Expense>("/expenses", payload);
+    const { data } = await api.post<ChangeRequest>("/expenses", payload);
     return data;
   },
   bulkDelete: async (expenseIds: number[]) => {
-    await api.post("/expenses/bulk-delete", { expenseIds });
+    const { data } = await api.post<ChangeRequest>("/expenses/bulk-delete", { expenseIds });
+    return data;
   },
 };
 
 export const settlementsApi = {
   get: async (month?: string) => {
     const { data } = await api.get<SettlementResponse>("/settlements", monthParams(month));
+    return data;
+  },
+};
+
+export const changeRequestsApi = {
+  list: async (month?: string, status?: string) => {
+    const { data } = await api.get<ChangeRequest[]>("/change-requests", {
+      params: {
+        ...(month ? { month } : {}),
+        ...(status ? { status } : {}),
+      },
+    });
+    return data;
+  },
+  review: async (requestId: number, payload: { approved: boolean; reviewNote?: string }) => {
+    const { data } = await api.post<ChangeRequest>(`/change-requests/${requestId}/review`, payload);
+    return data;
+  },
+};
+
+export const reportsApi = {
+  download: async (reportType: "meals" | "expenses" | "change-requests" | "balances", month?: string) => {
+    const { data } = await api.get<Blob>(`/reports/${reportType}`, {
+      params: month ? { month } : undefined,
+      responseType: "blob",
+    });
     return data;
   },
 };

@@ -5,8 +5,8 @@ import { PageHeading } from "@/components/app/page-heading";
 import { StatCard } from "@/components/app/stat-card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -25,25 +25,25 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { expensesApi, usersApi } from "@/lib/api";
+import { expensesApi, reportsApi, usersApi } from "@/lib/api";
+import { downloadBlob } from "@/lib/download";
 import { formatCurrency } from "@/lib/formatters";
 import { toMonthKey } from "@/lib/month";
-import type { SplitType } from "@/lib/types";
-import { useAuth } from "@/providers/auth-provider";
+import type { Expense, SplitType, User } from "@/lib/types";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { endOfMonth, format, parseISO, startOfMonth } from "date-fns";
-import { useFieldArray, useForm, useWatch } from "react-hook-form";
-import { CalendarRange, PieChart, Plus, ReceiptText, Trash2 } from "lucide-react";
+import { CalendarRange, Download, PieChart, Plus, ReceiptText, Trash2, Users } from "lucide-react";
 import { startTransition, useDeferredValue, useEffect, useMemo, useState } from "react";
+import { useFieldArray, useForm, useWatch } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
 
 const splitTypes: Array<{ value: SplitType; label: string }> = [
-  { value: "EQUAL", label: "Equal" },
-  { value: "PERCENT", label: "Percentage" },
-  { value: "RATIO", label: "Ratio" },
-  { value: "FIXED", label: "Fixed" },
+  { value: "EQUAL", label: "Equal split" },
+  { value: "PERCENT", label: "Custom percent" },
+  { value: "RATIO", label: "Ratio split" },
+  { value: "FIXED", label: "Fixed amount" },
 ];
 
 const expenseSchema = z.object({
@@ -56,12 +56,14 @@ const expenseSchema = z.object({
   splits: z.array(
     z.object({
       userId: z.number(),
+      included: z.boolean(),
       shareValue: z.coerce.number().min(0),
     }),
   ),
 });
 
 type ExpenseFormValues = z.infer<typeof expenseSchema>;
+type SplitRow = ExpenseFormValues["splits"][number];
 
 function calculateEqualShares(totalAmount: number, count: number) {
   if (!count) {
@@ -75,9 +77,40 @@ function calculateEqualShares(totalAmount: number, count: number) {
   return Array.from({ length: count }, (_, index) => (baseShare + (index < remainder ? 1 : 0)) / 100);
 }
 
+function buildSplitRows(users: User[], currentRows: SplitRow[], splitType: SplitType) {
+  const rowsByUserId = new Map(currentRows.map((row) => [row.userId, row]));
+
+  return users.map((user) => {
+    const current = rowsByUserId.get(user.id);
+    return {
+      userId: user.id,
+      included: current?.included ?? true,
+      shareValue: current
+        ? splitType === "RATIO" && current.shareValue <= 0
+          ? 1
+          : current.shareValue
+        : splitType === "RATIO"
+          ? 1
+          : 0,
+    };
+  });
+}
+
+function splitDetail(expense: Expense, username: string, shareValue: number, computedAmount: number) {
+  if (expense.splitType === "PERCENT") {
+    return `${username}: ${shareValue}% (${formatCurrency(computedAmount)})`;
+  }
+
+  if (expense.splitType === "RATIO") {
+    const ratioLabel = Number.isInteger(shareValue) ? String(shareValue) : shareValue.toFixed(2);
+    return `${username}: ${ratioLabel} part (${formatCurrency(computedAmount)})`;
+  }
+
+  return `${username}: ${formatCurrency(computedAmount)}`;
+}
+
 export function ExpensesView() {
   const queryClient = useQueryClient();
-  const { isAdmin } = useAuth();
   const [month, setMonth] = useState(() => startOfMonth(new Date()));
   const [dialogOpen, setDialogOpen] = useState(false);
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
@@ -110,7 +143,7 @@ export function ExpensesView() {
     },
   });
 
-  const { control, register, reset, setValue, handleSubmit } = form;
+  const { control, getValues, register, reset, setValue, handleSubmit } = form;
   const { fields, replace } = useFieldArray({
     control,
     name: "splits",
@@ -123,85 +156,125 @@ export function ExpensesView() {
   const watchedSplits = useMemo(() => rawWatchedSplits ?? [], [rawWatchedSplits]);
 
   useEffect(() => {
-    if (!dialogOpen) {
+    if (!dialogOpen || !users.length) {
       return;
     }
 
-    replace(
-      users.map((user) => ({
-        userId: user.id,
-        shareValue: watchedType === "RATIO" ? 1 : 0,
-      })),
-    );
-  }, [dialogOpen, replace, users, watchedType]);
+    replace(buildSplitRows(users, getValues("splits"), watchedType));
+  }, [dialogOpen, getValues, replace, users, watchedType]);
 
   useEffect(() => {
-    if (!dialogOpen) {
-      reset({
-        title: "",
-        category: "",
-        totalAmount: 0,
-        expenseDate: format(new Date(), "yyyy-MM-dd"),
-        splitType: "EQUAL",
-        recurring: false,
-        splits: [],
-      });
+    if (dialogOpen) {
+      return;
     }
+
+    reset({
+      title: "",
+      category: "",
+      totalAmount: 0,
+      expenseDate: format(new Date(), "yyyy-MM-dd"),
+      splitType: "EQUAL",
+      recurring: false,
+      splits: [],
+    });
   }, [dialogOpen, reset]);
 
+  const includedIndexes = useMemo(
+    () =>
+      watchedSplits.reduce<number[]>((indexes, split, index) => {
+        if (split.included) {
+          indexes.push(index);
+        }
+        return indexes;
+      }, []),
+    [watchedSplits],
+  );
+
+  const includedSplits = useMemo(
+    () => watchedSplits.filter((split) => split.included),
+    [watchedSplits],
+  );
+
   const computedAmounts = useMemo(() => {
-    if (!watchedSplits.length) {
-      return [];
+    const amounts = watchedSplits.map(() => 0);
+
+    if (!includedIndexes.length) {
+      return amounts;
     }
 
     if (watchedType === "EQUAL") {
-      return calculateEqualShares(watchedTotal, watchedSplits.length);
+      const shares = calculateEqualShares(watchedTotal, includedIndexes.length);
+      includedIndexes.forEach((splitIndex, index) => {
+        amounts[splitIndex] = shares[index] ?? 0;
+      });
+      return amounts;
     }
 
     if (watchedType === "PERCENT") {
-      return watchedSplits.map((split) => (watchedTotal * split.shareValue) / 100);
+      includedIndexes.forEach((splitIndex) => {
+        amounts[splitIndex] = (watchedTotal * (watchedSplits[splitIndex]?.shareValue ?? 0)) / 100;
+      });
+      return amounts;
     }
 
     if (watchedType === "FIXED") {
-      return watchedSplits.map((split) => split.shareValue);
+      includedIndexes.forEach((splitIndex) => {
+        amounts[splitIndex] = watchedSplits[splitIndex]?.shareValue ?? 0;
+      });
+      return amounts;
     }
 
-    const ratioTotal = watchedSplits.reduce((sum, split) => sum + split.shareValue, 0);
-    return watchedSplits.map((split) =>
-      ratioTotal ? (watchedTotal * split.shareValue) / ratioTotal : 0,
+    const ratioTotal = includedIndexes.reduce(
+      (sum, splitIndex) => sum + (watchedSplits[splitIndex]?.shareValue ?? 0),
+      0,
     );
-  }, [watchedSplits, watchedTotal, watchedType]);
+
+    includedIndexes.forEach((splitIndex) => {
+      amounts[splitIndex] = ratioTotal
+        ? (watchedTotal * (watchedSplits[splitIndex]?.shareValue ?? 0)) / ratioTotal
+        : 0;
+    });
+
+    return amounts;
+  }, [includedIndexes, watchedSplits, watchedTotal, watchedType]);
 
   const remainingPercent = watchedType === "PERCENT"
-    ? 100 - watchedSplits.reduce((sum, split) => sum + split.shareValue, 0)
+    ? 100 - includedSplits.reduce((sum, split) => sum + split.shareValue, 0)
     : 0;
   const remainingFixed = watchedType === "FIXED"
-    ? watchedTotal - watchedSplits.reduce((sum, split) => sum + split.shareValue, 0)
+    ? watchedTotal - includedSplits.reduce((sum, split) => sum + split.shareValue, 0)
     : 0;
   const ratioTotal = watchedType === "RATIO"
-    ? watchedSplits.reduce((sum, split) => sum + split.shareValue, 0)
+    ? includedSplits.reduce((sum, split) => sum + split.shareValue, 0)
     : 0;
 
   const createExpenseMutation = useMutation({
     mutationFn: expensesApi.create,
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["expenses"] });
-      queryClient.invalidateQueries({ queryKey: ["settlements"] });
-      toast.success("House expense recorded.");
+      queryClient.invalidateQueries({ queryKey: ["change-requests"] });
+      toast.success("Expense request submitted for admin approval.");
       setDialogOpen(false);
     },
-    onError: () => toast.error("Could not save that expense right now."),
+    onError: () => toast.error("Could not submit that expense request."),
   });
 
   const deleteMutation = useMutation({
     mutationFn: expensesApi.bulkDelete,
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["expenses"] });
-      queryClient.invalidateQueries({ queryKey: ["settlements"] });
+      queryClient.invalidateQueries({ queryKey: ["change-requests"] });
       setSelectedIds([]);
-      toast.success("Selected expenses removed.");
+      toast.success("Removal request submitted for review.");
     },
-    onError: () => toast.error("Bulk delete failed."),
+    onError: () => toast.error("Could not submit that removal request."),
+  });
+
+  const exportMutation = useMutation({
+    mutationFn: () => reportsApi.download("expenses", monthKey),
+    onSuccess: (blob) => {
+      downloadBlob(blob, `poshhouse-expense-summary-${monthKey}.pdf`);
+      toast.success("Expense summary PDF downloaded.");
+    },
+    onError: () => toast.error("Could not export the expense summary."),
   });
 
   const totals = useMemo(() => {
@@ -215,17 +288,31 @@ export function ExpensesView() {
   }, [expenses]);
 
   const onSubmit = handleSubmit((values) => {
+    if (!includedSplits.length) {
+      toast.error("Choose at least one member for the split.");
+      return;
+    }
+
     if (values.splitType === "PERCENT" && Math.abs(remainingPercent) > 0.01) {
       toast.error("Percent split must total exactly 100%.");
       return;
     }
+
     if (values.splitType === "FIXED" && Math.abs(remainingFixed) > 0.01) {
       toast.error("Fixed split must match the total amount.");
       return;
     }
-    if (values.splitType === "RATIO" && ratioTotal <= 0) {
-      toast.error("Ratio split needs at least one positive value.");
-      return;
+
+    if (values.splitType === "RATIO") {
+      if (ratioTotal <= 0) {
+        toast.error("Ratio split needs at least one positive value.");
+        return;
+      }
+
+      if (includedSplits.some((split) => !Number.isInteger(split.shareValue) || split.shareValue <= 0)) {
+        toast.error("Ratio split values must be whole numbers greater than zero.");
+        return;
+      }
     }
 
     createExpenseMutation.mutate({
@@ -235,12 +322,9 @@ export function ExpensesView() {
       expenseDate: values.expenseDate,
       splitType: values.splitType,
       recurring: values.recurring,
-      splits: values.splits.map((split, index) => ({
+      splits: includedSplits.map((split) => ({
         userId: split.userId,
-        shareValue:
-          values.splitType === "EQUAL"
-            ? computedAmounts[index] ?? 0
-            : split.shareValue,
+        shareValue: values.splitType === "EQUAL" ? 0 : split.shareValue,
       })),
     });
   });
@@ -250,21 +334,33 @@ export function ExpensesView() {
       <PageHeading
         eyebrow="House costs"
         title="Shared expenses"
-        description="Track utilities, supplies, and anything else the house takes on together, with split math that updates live before you submit."
+        description="Utilities, subscriptions, repairs, supplies, and one-off costs all run through a request-based split engine now. Choose who is included, preview the math, and let admin approval decide when it becomes real."
         actions={
           <>
             <MonthPicker
               value={month}
               onChange={(nextMonth) => startTransition(() => setMonth(nextMonth))}
             />
-            {isAdmin && selectedIds.length ? (
+            <Button
+              type="button"
+              variant="outline"
+              className="h-11 rounded-xl border-border/70 bg-background/65"
+              disabled={exportMutation.isPending}
+              onClick={() => exportMutation.mutate()}
+            >
+              <Download className="mr-2 h-4 w-4" />
+              Export PDF
+            </Button>
+            {selectedIds.length ? (
               <Button
+                type="button"
                 variant="outline"
                 className="h-11 rounded-xl border-destructive/40 bg-destructive/10 text-destructive hover:bg-destructive/15"
+                disabled={deleteMutation.isPending}
                 onClick={() => deleteMutation.mutate(selectedIds)}
               >
                 <Trash2 className="mr-2 h-4 w-4" />
-                Delete selected
+                Request removal
               </Button>
             ) : null}
             <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
@@ -274,13 +370,13 @@ export function ExpensesView() {
                   Add expense
                 </Button>
               </DialogTrigger>
-              <DialogContent className="max-h-[90vh] overflow-y-auto border-border/70 bg-card/95 sm:max-w-4xl">
+              <DialogContent className="max-h-[90vh] overflow-y-auto border-border/70 bg-card/95 sm:max-w-5xl">
                 <DialogHeader>
                   <DialogTitle className="font-sans text-2xl font-semibold text-foreground">
-                    New house expense
+                    New expense request
                   </DialogTitle>
                   <DialogDescription className="text-sm text-muted-foreground">
-                    Choose the split style first, then refine the member shares below.
+                    Pick the split type, choose who participates, and preview the exact member math before you submit it into the approval queue.
                   </DialogDescription>
                 </DialogHeader>
 
@@ -335,43 +431,59 @@ export function ExpensesView() {
                     <div>
                       <p className="font-medium text-foreground">Recurring expense</p>
                       <p className="text-sm text-muted-foreground">
-                        Keep a visible marker for bills and subscriptions that show up every month.
+                        Keep a visible marker for subscriptions, bills, and anything likely to return next month.
                       </p>
                     </div>
                   </div>
 
                   <div className="rounded-2xl border border-border/60 bg-background/42 p-4">
-                    <div className="mb-4 flex items-center justify-between gap-4">
+                    <div className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
                       <div>
-                        <p className="font-medium text-foreground">Split setup</p>
+                        <p className="font-medium text-foreground">Dynamic split setup</p>
                         <p className="text-sm text-muted-foreground">
-                          {watchedType === "EQUAL" && "Equal split divides the total across every active member."}
-                          {watchedType === "PERCENT" && "Percent split must land on 100% before submission."}
-                          {watchedType === "RATIO" && "Ratio split accepts whole-number parts like 2 : 1 : 1."}
-                          {watchedType === "FIXED" && "Fixed split uses exact currency values per member."}
+                          {watchedType === "EQUAL" && "Equal split divides the total across only the members you include."}
+                          {watchedType === "PERCENT" && "Custom percent split must land on exactly 100% across included members."}
+                          {watchedType === "RATIO" && "Ratio split uses whole-number parts like 2, 1, 1 across included members."}
+                          {watchedType === "FIXED" && "Fixed amount split uses exact currency values for the included members."}
                         </p>
                       </div>
-                      <Badge
-                        variant="outline"
-                        className="rounded-full border-border/60 bg-card/70 px-3 py-1"
-                      >
-                        {watchedType === "PERCENT" && `${remainingPercent.toFixed(2)}% remaining`}
-                        {watchedType === "FIXED" && `${formatCurrency(remainingFixed)} remaining`}
-                        {watchedType === "RATIO" && `${ratioTotal.toFixed(0)} total parts`}
-                        {watchedType === "EQUAL" && `${fields.length} members`}
-                      </Badge>
+
+                      <div className="flex flex-wrap gap-2">
+                        <Badge variant="outline" className="rounded-full border-border/60 bg-card/70 px-3 py-1">
+                          {includedSplits.length} member{includedSplits.length === 1 ? "" : "s"}
+                        </Badge>
+                        <Badge variant="outline" className="rounded-full border-border/60 bg-card/70 px-3 py-1">
+                          {watchedType === "PERCENT" && `${remainingPercent.toFixed(2)}% remaining`}
+                          {watchedType === "FIXED" && `${formatCurrency(remainingFixed)} remaining`}
+                          {watchedType === "RATIO" && `${ratioTotal.toFixed(0)} total parts`}
+                          {watchedType === "EQUAL" && "Auto-balanced"}
+                        </Badge>
+                      </div>
                     </div>
 
                     <div className="space-y-3">
                       {fields.map((field, index) => {
                         const user = users.find((candidate) => candidate.id === field.userId);
+                        const included = watchedSplits[index]?.included ?? true;
                         const computed = computedAmounts[index] ?? 0;
 
                         return (
                           <div
                             key={field.id}
-                            className="grid gap-3 rounded-2xl border border-border/60 bg-card/60 p-4 md:grid-cols-[1fr_160px_140px]"
+                            className="grid gap-3 rounded-2xl border border-border/60 bg-card/60 p-4 md:grid-cols-[120px_1fr_170px_150px]"
                           >
+                            <div className="flex items-center gap-3">
+                              <Checkbox
+                                checked={included}
+                                onCheckedChange={(checked) =>
+                                  setValue(`splits.${index}.included`, Boolean(checked))
+                                }
+                              />
+                              <div className="text-sm text-muted-foreground">
+                                {included ? "Included" : "Excluded"}
+                              </div>
+                            </div>
+
                             <div className="space-y-1">
                               <p className="font-medium text-foreground">{user?.username}</p>
                               <p className="text-sm text-muted-foreground">{user?.email}</p>
@@ -379,35 +491,37 @@ export function ExpensesView() {
 
                             <div className="space-y-2">
                               <Label htmlFor={`share-${field.id}`}>
-                                {watchedType === "PERCENT" ? "Percent" : watchedType === "RATIO" ? "Ratio" : watchedType === "FIXED" ? "Amount" : "Equal share"}
+                                {watchedType === "PERCENT"
+                                  ? "Percent"
+                                  : watchedType === "RATIO"
+                                    ? "Ratio parts"
+                                    : watchedType === "FIXED"
+                                      ? "Amount"
+                                      : "Equal share"}
                               </Label>
                               <Input
                                 id={`share-${field.id}`}
                                 type="number"
                                 step={watchedType === "RATIO" ? "1" : "0.01"}
-                                disabled={watchedType === "EQUAL"}
-                                {...register(`splits.${index}.shareValue`)}
+                                disabled={!included || watchedType === "EQUAL"}
                                 value={
                                   watchedType === "EQUAL"
                                     ? computed.toFixed(2)
                                     : watchedSplits[index]?.shareValue ?? 0
                                 }
-                                onChange={(event) => {
-                                  if (watchedType === "EQUAL") {
-                                    return;
-                                  }
+                                onChange={(event) =>
                                   setValue(
                                     `splits.${index}.shareValue`,
                                     Number(event.target.value || 0),
-                                  );
-                                }}
+                                  )
+                                }
                               />
                             </div>
 
                             <div className="space-y-2">
                               <Label>Computed amount</Label>
                               <div className="flex h-10 items-center rounded-xl border border-border/60 bg-background/65 px-3 text-sm font-medium text-foreground">
-                                {formatCurrency(computed)}
+                                {included ? formatCurrency(computed) : formatCurrency(0)}
                               </div>
                             </div>
                           </div>
@@ -421,7 +535,7 @@ export function ExpensesView() {
                     className="h-11 w-full rounded-xl bg-primary text-primary-foreground hover:bg-primary/90"
                     disabled={createExpenseMutation.isPending}
                   >
-                    {createExpenseMutation.isPending ? "Saving..." : "Save expense"}
+                    {createExpenseMutation.isPending ? "Submitting..." : "Submit expense request"}
                   </Button>
                 </form>
               </DialogContent>
@@ -432,31 +546,31 @@ export function ExpensesView() {
 
       <div className="grid gap-4 md:grid-cols-4">
         <StatCard
-          label="Month total"
+          label="Approved total"
           value={formatCurrency(totals.total)}
-          detail={`${expenses.length} expenses recorded through ${format(endOfMonth(month), "MMM d")}.`}
+          detail={`${expenses.length} approved expense entries through ${format(endOfMonth(month), "MMM d")}.`}
           icon={ReceiptText}
           tone="primary"
         />
         <StatCard
           label="Recurring"
           value={String(totals.recurring)}
-          detail="Subscriptions, bills, and other repeating commitments."
+          detail="Subscriptions, bills, and other repeating house costs."
           icon={CalendarRange}
           tone="secondary"
         />
         <StatCard
           label="Categories"
           value={String(totals.categories)}
-          detail="How many different kinds of household cost showed up this month."
+          detail="How many distinct cost buckets showed up this month."
           icon={PieChart}
           tone="neutral"
         />
         <StatCard
           label="Average expense"
           value={formatCurrency(totals.average)}
-          detail="Useful for spotting whether the big hits are isolated or constant."
-          icon={ReceiptText}
+          detail="A quick read on whether the month is concentrated or evenly busy."
+          icon={Users}
           tone="primary"
         />
       </div>
@@ -467,17 +581,17 @@ export function ExpensesView() {
             Expense ledger
           </CardTitle>
           <p className="text-sm text-muted-foreground">
-            Split previews are resolved amounts after percentage, ratio, or fixed math is applied.
+            This table shows approved expenses only. Adds and removals both flow through the request queue before the live ledger changes.
           </p>
         </CardHeader>
         <CardContent className="overflow-x-auto">
           <Table>
             <TableHeader>
               <TableRow>
-                {isAdmin ? <TableHead className="w-12">Select</TableHead> : null}
+                <TableHead className="w-12">Select</TableHead>
                 <TableHead>Expense</TableHead>
                 <TableHead>Category</TableHead>
-                <TableHead>Split</TableHead>
+                <TableHead>Members</TableHead>
                 <TableHead>Created by</TableHead>
                 <TableHead className="text-right">Total</TableHead>
               </TableRow>
@@ -485,20 +599,18 @@ export function ExpensesView() {
             <TableBody>
               {expenses.map((expense) => (
                 <TableRow key={expense.id}>
-                  {isAdmin ? (
-                    <TableCell>
-                      <Checkbox
-                        checked={selectedIds.includes(expense.id)}
-                        onCheckedChange={(checked) =>
-                          setSelectedIds((current) =>
-                            checked
-                              ? [...current, expense.id]
-                              : current.filter((value) => value !== expense.id),
-                          )
-                        }
-                      />
-                    </TableCell>
-                  ) : null}
+                  <TableCell>
+                    <Checkbox
+                      checked={selectedIds.includes(expense.id)}
+                      onCheckedChange={(checked) =>
+                        setSelectedIds((current) =>
+                          checked
+                            ? [...current, expense.id]
+                            : current.filter((value) => value !== expense.id),
+                        )
+                      }
+                    />
+                  </TableCell>
                   <TableCell>
                     <div>
                       <p className="font-medium text-foreground">{expense.title}</p>
@@ -507,17 +619,31 @@ export function ExpensesView() {
                       </p>
                     </div>
                   </TableCell>
-                  <TableCell>{expense.category}</TableCell>
                   <TableCell>
                     <div className="flex flex-wrap gap-2">
+                      <Badge variant="outline" className="rounded-full border-border/60 bg-background/60">
+                        {expense.category}
+                      </Badge>
                       <Badge variant="outline" className="rounded-full border-border/60 bg-background/60">
                         {expense.splitType}
                       </Badge>
                       {expense.recurring ? (
-                        <Badge variant="outline" className="rounded-full border-secondary/30 bg-secondary/10 text-secondary">
+                        <Badge
+                          variant="outline"
+                          className="rounded-full border-secondary/30 bg-secondary/10 text-secondary"
+                        >
                           Recurring
                         </Badge>
                       ) : null}
+                    </div>
+                  </TableCell>
+                  <TableCell className="max-w-[320px]">
+                    <div className="space-y-1 text-sm text-muted-foreground">
+                      {expense.splits.map((split) => (
+                        <p key={`${expense.id}-${split.id}`}>
+                          {splitDetail(expense, split.username, split.shareValue, split.computedAmount)}
+                        </p>
+                      ))}
                     </div>
                   </TableCell>
                   <TableCell className="text-muted-foreground">{expense.createdByName}</TableCell>

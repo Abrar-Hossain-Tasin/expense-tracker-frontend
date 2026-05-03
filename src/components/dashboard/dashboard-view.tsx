@@ -9,7 +9,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { groceriesApi, expensesApi, settlementsApi, usersApi } from "@/lib/api";
+import { expensesApi, groceriesApi, reportsApi, settlementsApi, usersApi } from "@/lib/api";
+import { downloadBlob } from "@/lib/download";
 import { formatCurrency } from "@/lib/formatters";
 import { toMonthKey } from "@/lib/month";
 import type { SettlementUserDetail } from "@/lib/types";
@@ -18,6 +19,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { endOfMonth, format, parseISO, startOfMonth } from "date-fns";
 import {
   DollarSign,
+  Download,
   House,
   ShoppingBasket,
   TrendingUp,
@@ -82,6 +84,15 @@ export function DashboardView() {
       toast.success("Member settings updated.");
     },
     onError: () => toast.error("Could not update that member right now."),
+  });
+
+  const exportMutation = useMutation({
+    mutationFn: () => reportsApi.download("balances", monthKey),
+    onSuccess: (blob) => {
+      downloadBlob(blob, `poshhouse-balance-report-${monthKey}.pdf`);
+      toast.success("Balance report PDF downloaded.");
+    },
+    onError: () => toast.error("Could not export the balance report."),
   });
 
   const summary = settlementQuery.data?.summary;
@@ -157,12 +168,24 @@ export function DashboardView() {
         title="House command center"
         description="Track the month, see who is carrying the grocery load, and keep every shared expense split transparent before it becomes a roommate argument."
         actions={
-          <MonthPicker
-            value={month}
-            onChange={(nextMonth) => {
-              startTransition(() => setMonth(nextMonth));
-            }}
-          />
+          <>
+            <MonthPicker
+              value={month}
+              onChange={(nextMonth) => {
+                startTransition(() => setMonth(nextMonth));
+              }}
+            />
+            <Button
+              type="button"
+              variant="outline"
+              className="h-11 rounded-xl border-border/70 bg-background/65"
+              disabled={exportMutation.isPending}
+              onClick={() => exportMutation.mutate()}
+            >
+              <Download className="mr-2 h-4 w-4" />
+              Export balances
+            </Button>
+          </>
         }
       />
 
@@ -288,7 +311,7 @@ export function DashboardView() {
                         <div>
                           <p className="font-medium text-foreground">{detail.username}</p>
                           <p className="text-sm text-muted-foreground">
-                            {detail.mealsCount} meals · {formatCurrency(detail.houseShare)} house share
+                            {detail.mealsCount} meals | {formatCurrency(detail.houseShare)} house share
                           </p>
                         </div>
                         <p
@@ -477,7 +500,7 @@ export function DashboardView() {
                     key={detail.userId}
                     detail={detail}
                     accent={formatCurrency(detail.foodBalance * -1)}
-                    label={`${detail.mealsCount} meals · ${formatCurrency(detail.groceryPaid)} paid`}
+                    label={`${detail.mealsCount} meals | ${formatCurrency(detail.groceryPaid)} paid`}
                   />
                 ))}
               </CardContent>
@@ -555,7 +578,7 @@ export function DashboardView() {
                   Recent house costs
                 </CardTitle>
                 <p className="text-sm text-muted-foreground">
-                  The biggest decisions behind this month’s shared spend.
+                  The biggest decisions behind this month&apos;s shared spend.
                 </p>
               </CardHeader>
               <CardContent className="space-y-4">
@@ -572,7 +595,7 @@ export function DashboardView() {
                         </Badge>
                       </div>
                       <p className="text-sm text-muted-foreground">
-                        {expense.category} · {format(parseISO(expense.expenseDate), "MMM d")} · {expense.createdByName}
+                        {expense.category} | {format(parseISO(expense.expenseDate), "MMM d")} | {expense.createdByName}
                       </p>
                     </div>
                     <p className="font-semibold text-foreground">

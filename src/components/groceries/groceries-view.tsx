@@ -5,6 +5,7 @@ import { PageHeading } from "@/components/app/page-heading";
 import { StatCard } from "@/components/app/stat-card";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -30,7 +31,7 @@ import { useAuth } from "@/providers/auth-provider";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { format, parseISO, startOfMonth } from "date-fns";
-import { DollarSign, Plus, Receipt, ShoppingBasket } from "lucide-react";
+import { DollarSign, Plus, Receipt, ShoppingBasket, Trash2 } from "lucide-react";
 import { startTransition, useDeferredValue, useEffect, useMemo, useState } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import { toast } from "sonner";
@@ -50,6 +51,7 @@ export function GroceriesView() {
   const { auth, isAdmin } = useAuth();
   const [month, setMonth] = useState(() => startOfMonth(new Date()));
   const [open, setOpen] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const deferredMonth = useDeferredValue(month);
   const monthKey = toMonthKey(deferredMonth);
 
@@ -97,11 +99,21 @@ export function GroceriesView() {
         description: values.description,
       }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["groceries"] });
-      toast.success("Purchase added to the house ledger.");
+      queryClient.invalidateQueries({ queryKey: ["change-requests"] });
+      toast.success("Purchase request submitted for admin approval.");
       setOpen(false);
     },
-    onError: () => toast.error("Could not save that purchase right now."),
+    onError: () => toast.error("Could not submit that grocery request right now."),
+  });
+
+  const deletePurchaseMutation = useMutation({
+    mutationFn: (purchaseIds: number[]) => groceriesApi.bulkDelete(purchaseIds),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["change-requests"] });
+      setSelectedIds([]);
+      toast.success("Removal request submitted for review.");
+    },
+    onError: () => toast.error("Could not submit that removal request."),
   });
 
   const groceries = useMemo(() => groceriesQuery.data ?? [], [groceriesQuery.data]);
@@ -133,13 +145,25 @@ export function GroceriesView() {
       <PageHeading
         eyebrow="Food spending"
         title="Grocery purchases"
-        description="Capture every market run and quick replenishment so the food ledger stays accurate before the monthly settlement kicks in."
+        description="Approved grocery runs live here. New additions or removals become change requests first, then land in the ledger once an admin signs off."
         actions={
           <>
             <MonthPicker
               value={month}
               onChange={(nextMonth) => startTransition(() => setMonth(nextMonth))}
             />
+            {selectedIds.length ? (
+              <Button
+                type="button"
+                variant="outline"
+                className="h-11 rounded-xl border-destructive/40 bg-destructive/10 text-destructive hover:bg-destructive/15"
+                disabled={deletePurchaseMutation.isPending}
+                onClick={() => deletePurchaseMutation.mutate(selectedIds)}
+              >
+                <Trash2 className="mr-2 h-4 w-4" />
+                Request removal
+              </Button>
+            ) : null}
             <Dialog open={open} onOpenChange={setOpen}>
               <DialogTrigger asChild>
                 <Button className="h-11 rounded-xl bg-primary text-primary-foreground hover:bg-primary/90">
@@ -150,10 +174,10 @@ export function GroceriesView() {
               <DialogContent className="border-border/70 bg-card/95 sm:max-w-lg">
                 <DialogHeader>
                   <DialogTitle className="font-sans text-2xl font-semibold text-foreground">
-                    Add grocery purchase
+                    New grocery request
                   </DialogTitle>
                   <DialogDescription className="text-sm text-muted-foreground">
-                    Log who paid, when it happened, and what the run was for.
+                    Log who paid, when it happened, and what the run was for. The ledger updates after admin approval.
                   </DialogDescription>
                 </DialogHeader>
 
@@ -214,7 +238,7 @@ export function GroceriesView() {
                     className="h-11 w-full rounded-xl bg-primary text-primary-foreground hover:bg-primary/90"
                     disabled={createPurchaseMutation.isPending}
                   >
-                    {createPurchaseMutation.isPending ? "Saving..." : "Save purchase"}
+                    {createPurchaseMutation.isPending ? "Submitting..." : "Submit purchase request"}
                   </Button>
                 </form>
               </DialogContent>
@@ -227,21 +251,21 @@ export function GroceriesView() {
         <StatCard
           label="Monthly total"
           value={formatCurrency(totals.total)}
-          detail={`${groceries.length} grocery entries recorded for ${format(month, "MMMM yyyy")}.`}
+          detail={`${groceries.length} approved grocery entries recorded for ${format(month, "MMMM yyyy")}.`}
           icon={ShoppingBasket}
           tone="primary"
         />
         <StatCard
           label="Average receipt"
           value={formatCurrency(totals.average)}
-          detail="A quick sense of how dense each grocery run has been this month."
+          detail="A quick sense of how dense each approved grocery run has been this month."
           icon={Receipt}
           tone="secondary"
         />
         <StatCard
           label="Lead payer"
           value={totals.topPayer ? totals.topPayer.payerName : "Nobody yet"}
-          detail={totals.topPayer ? formatCurrency(totals.topPayer.amount) : "Once someone logs a purchase, it shows up here."}
+          detail={totals.topPayer ? formatCurrency(totals.topPayer.amount) : "Once something is approved, it shows up here."}
           icon={DollarSign}
           tone="neutral"
         />
@@ -253,13 +277,14 @@ export function GroceriesView() {
             Grocery ledger
           </CardTitle>
           <p className="text-sm text-muted-foreground">
-            Every purchase feeds directly into the food balance and cost-per-meal calculation.
+            Every approved purchase feeds directly into the food balance and cost-per-meal calculation.
           </p>
         </CardHeader>
         <CardContent className="overflow-x-auto">
           <Table>
             <TableHeader>
               <TableRow>
+                <TableHead className="w-12">Select</TableHead>
                 <TableHead>Date</TableHead>
                 <TableHead>Payer</TableHead>
                 <TableHead>Description</TableHead>
@@ -269,6 +294,18 @@ export function GroceriesView() {
             <TableBody>
               {groceries.map((purchase) => (
                 <TableRow key={purchase.id}>
+                  <TableCell>
+                    <Checkbox
+                      checked={selectedIds.includes(purchase.id)}
+                      onCheckedChange={(checked) =>
+                        setSelectedIds((current) =>
+                          checked
+                            ? [...current, purchase.id]
+                            : current.filter((value) => value !== purchase.id),
+                        )
+                      }
+                    />
+                  </TableCell>
                   <TableCell>{format(parseISO(purchase.purchaseDate), "MMM d, yyyy")}</TableCell>
                   <TableCell>{purchase.payerName}</TableCell>
                   <TableCell className="text-muted-foreground">
